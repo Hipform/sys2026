@@ -70,7 +70,6 @@ import {
 import { hashPin, verifyPin } from './lib/pin'
 import { loadPdfDocument, renderCoverThumbnail } from './lib/pdf'
 import {
-  extractPageTextSpans,
   getPdfOutline,
   indexPdfPageText,
 } from './lib/pdfText'
@@ -100,7 +99,6 @@ import {
   type PageInfo,
   type PageItem,
   type PaperTemplate,
-  type PdfMarkup,
   type ToolPreset,
 } from './types/note'
 
@@ -1420,44 +1418,8 @@ function App() {
     }
   }, [file, flushSave, pageInfo.pageCount, pageItems, showToast, title])
 
-  const handleHighlightPdfText = useCallback(async () => {
-    const id = activeIdRef.current
-    if (!id) return
-    try {
-      const data = await getPdfData(id)
-      if (!data) return
-      const { pdf, task } = await loadPdfDocument(data.slice(0))
-      const { spans } = await extractPageTextSpans(pdf, pageRef.current)
-      await pdf.cleanup()
-      void task.destroy()
-      if (!spans.length) {
-        showToast('No selectable PDF text on this page.')
-        return
-      }
-      const use = spans.slice(0, 5)
-      const markup: PdfMarkup = {
-        id: `markup-${Date.now()}`,
-        type: 'pdf-markup',
-        mode: 'highlight',
-        color: '#facc15',
-        rects: use.map((s) => ({
-          x: s.x,
-          y: s.y,
-          width: s.width,
-          height: s.height,
-        })),
-        text: use.map((s) => s.text).join(' '),
-        layerId: 'default',
-      }
-      const next = [...pageItems, markup]
-      setPageItems(next)
-      setInkEpoch((n) => n + 1)
-      scheduleSave(next)
-      showToast('Highlighted PDF text.')
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Highlight failed.')
-    }
-  }, [pageItems, scheduleSave, showToast])
+  const [selectPdfText, setSelectPdfText] = useState(false)
+  useEffect(() => setSelectPdfText(false), [file, page])
 
   const handleToggleRecord = useCallback(async () => {
     const id = activeIdRef.current
@@ -1912,7 +1874,7 @@ function App() {
           onToggleRecord={() => void handleToggleRecord()}
           recording={recording}
           onPlayAudio={() => void handlePlayAudio()}
-          onHighlightPdfText={() => void handleHighlightPdfText()}
+          onHighlightPdfText={() => setSelectPdfText((active) => !active)}
           onPresent={() => void handlePresent()}
           onInsertSticker={handleInsertSticker}
           onOpenFlashcards={() => void handleOpenFlashcards()}
@@ -1933,6 +1895,9 @@ function App() {
           </div>
         )}
         <NoteCanvas
+          selectPdfText={selectPdfText}
+          onExitTextSelection={() => setSelectPdfText(false)}
+          onNotice={showToast}
           ref={canvasRef}
           file={file}
           documentId={activeId}

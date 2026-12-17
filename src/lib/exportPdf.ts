@@ -122,17 +122,28 @@ async function drawItemOnPdf(
     return
   }
   if (isPdfMarkup(item)) {
-    drawMarkupOnPdf(page, item, toPdf, sx, sy)
+    drawMarkupOnPdf(page, item)
   }
 }
 
 function drawMarkupOnPdf(
   page: PDFPage,
   markup: PdfMarkup,
-  toPdf: (x: number, y: number) => { x: number; y: number },
-  sx: number,
-  _sy: number,
 ): void {
+  // Invert the displayed crop box and page rotation used by pdf.js.
+  const { x, y, width, height } = page.getCropBox()
+  const rotation = ((page.getRotation().angle % 360) + 360) % 360
+  const scale = (rotation % 180 ? height : width) / notePageMaxCssWidth()
+  const toPdf = (left: number, top: number) => {
+    const u = left * scale
+    const v = top * scale
+    switch (rotation) {
+      case 90: return { x: x + v, y: y + u }
+      case 180: return { x: x + width - u, y: y + v }
+      case 270: return { x: x + width - v, y: y + height - u }
+      default: return { x: x + u, y: y + height - v }
+    }
+  }
   const color = parseRgb(markup.color)
   for (const r of markup.rects) {
     const tl = toPdf(r.x, r.y)
@@ -153,9 +164,9 @@ function drawMarkupOnPdf(
       })
     } else {
       page.drawLine({
-        start: { x, y },
-        end: { x: x + w, y },
-        thickness: Math.max(1, 2 * sx),
+        start: toPdf(r.x, r.y + r.height),
+        end: br,
+        thickness: Math.max(1, 2 * scale),
         color,
       })
     }

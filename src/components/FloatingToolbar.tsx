@@ -569,7 +569,7 @@ export function FloatingToolbar({
           </IconButton>
         )}
         {onHighlightPdfText && (
-          <IconButton label="Highlight PDF text" onClick={onHighlightPdfText}>
+          <IconButton label="Select PDF text to highlight or underline" onClick={onHighlightPdfText}>
             <SquareStack className="h-4 w-4" />
           </IconButton>
         )}

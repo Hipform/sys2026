@@ -1,3 +1,6 @@
+import { TextLayer } from 'pdfjs-dist/legacy/build/pdf.mjs'
+import { selectionRects } from '../lib/pdfSelection'
+import type { PdfMarkup } from '../types/note'
 import {
   forwardRef,
   useCallback,
@@ -95,6 +98,9 @@ export interface NoteCanvasProps {
   pencilOnly: boolean
   stabilize: boolean
   shapeSnap: boolean
+  selectPdfText: boolean
+  onExitTextSelection: () => void
+  onNotice: (message: string) => void
   onPageInfo: (info: PageInfo) => void
   onStrokesChange: (items: PageItem[]) => void
   onZoomChange: (zoom: number) => void
@@ -160,6 +166,9 @@ export const NoteCanvas = forwardRef<NoteCanvasHandle, NoteCanvasProps>(
       pencilOnly,
       stabilize,
       shapeSnap,
+      selectPdfText,
+      onExitTextSelection,
+      onNotice,
       onPageInfo,
       onStrokesChange,
       onZoomChange,
@@ -260,6 +269,7 @@ export const NoteCanvas = forwardRef<NoteCanvasHandle, NoteCanvasProps>(
       hit: TextBox | null
     } | null>(null)
     const editingIdRef = useRef<string | null>(null)
+    const textLayerRef = useRef<HTMLDivElement>(null)
     const onPageInfoRef = useRef(onPageInfo)
     onPageInfoRef.current = onPageInfo
     const onStrokesChangeRef = useRef(onStrokesChange)
@@ -832,6 +842,11 @@ export const NoteCanvas = forwardRef<NoteCanvasHandle, NoteCanvasProps>(
           task = result.task
           loaded = result.pdf
           docRef.current = result.pdf
+          void result.pdf.getMetadata().then(({ info }) => {
+            if (!cancelled && 'IsAcroFormPresent' in info && info.IsAcroFormPresent) {
+              onNotice('AcroForm editing is unsupported.')
+            }
+          }).catch(() => { /* Metadata is optional. */ })
           onPageInfoRef.current({
             width: 0,
             height: 0,
@@ -856,7 +871,7 @@ export const NoteCanvas = forwardRef<NoteCanvasHandle, NoteCanvasProps>(
         if (loaded) void loaded.cleanup()
         docRef.current = null
       }
-    }, [file])
+    }, [file, onNotice])
 
     useEffect(() => {
       const pdf = docRef.current
@@ -1185,7 +1200,7 @@ export const NoteCanvas = forwardRef<NoteCanvasHandle, NoteCanvasProps>(
       }
 
       const onPointerDown = (e: PointerEvent) => {
-        if ((e.target as HTMLElement | null)?.closest?.('textarea')) return
+        if (textLayerRef.current || (e.target as HTMLElement | null)?.closest?.('textarea, button')) return
         e.preventDefault()
 
         if (e.pointerType === 'pen') {
@@ -1752,6 +1767,7 @@ export const NoteCanvas = forwardRef<NoteCanvasHandle, NoteCanvasProps>(
       }
 
       const blockNativeDrag = (ev: Event) => {
+        if (textLayerRef.current) return
         ev.preventDefault()
       }
 
@@ -1804,6 +1820,70 @@ export const NoteCanvas = forwardRef<NoteCanvasHandle, NoteCanvasProps>(
       }
     }, [cancelLiveRaf])
 
+    useEffect(() => {
+      const container = textLayerRef.current
+      const pdf = docRef.current
+      if (!selectPdfText || !container || !pdf || loading) return
+      let cancelled = false
+      let layer: TextLayer | undefined
+      void pdf.getPage(page).then(async (pdfPage) => {
+        if (cancelled) return
+        const viewport = pdfPage.getViewport({ scale: layout.fitScale })
+        container.style.setProperty('--total-scale-factor', String(viewport.scale * pdfPage.userUnit))
+        layer = new TextLayer({
+          container,
+          viewport,
+          textContentSource: pdfPage.streamTextContent(),
+        })
+        await layer.render()
+        if (!cancelled && !container.textContent?.trim()) {
+          onNotice('No selectable PDF text on this page.')
+        }
+      }).catch(() => {
+        if (!cancelled) onNotice('Could not load PDF text.')
+      })
+      return () => {
+        cancelled = true
+        layer?.cancel()
+        container.replaceChildren()
+      }
+    }, [selectPdfText, file, page, loading, layout.width, layout.fitScale, onNotice])
+
+    const markSelection = (mode: PdfMarkup['mode']) => {
+      const layer = textLayerRef.current
+      const selection = window.getSelection()
+      const range = selection?.rangeCount ? selection.getRangeAt(0) : null
+      const text = selection?.toString().trim()
+      if (!layer || !range || !text || !layer.contains(range.commonAncestorContainer)) {
+        onNotice('Select text on this PDF page first.')
+        return
+      }
+      // Measure text nodes only. Range.getClientRects on whole spans can
+      // include both the element and its text, doubling highlight opacity.
+      const boxes: DOMRect[] = []
+      for (const span of layer.querySelectorAll('span')) {
+        const node = span.firstChild
+        if (node?.nodeType !== Node.TEXT_NODE || !range.intersectsNode(node)) continue
+        const part = document.createRange()
+        part.selectNodeContents(node)
+        if (range.startContainer === node) part.setStart(node, range.startOffset)
+        if (range.endContainer === node) part.setEnd(node, range.endOffset)
+        boxes.push(...part.getClientRects())
+      }
+      const rects = selectionRects(boxes, layer.getBoundingClientRect(), zoom)
+      if (!rects.length) return
+      pushHistory()
+      itemsRef.current = [...itemsRef.current, {
+        id: crypto.randomUUID(), type: 'pdf-markup', mode, text, rects,
+        color: mode === 'highlight' ? '#facc15' : '#2563eb',
+        layerId: 'default',
+      }]
+      emitItems()
+      redrawCommitted()
+      selection?.removeAllRanges()
+      onExitTextSelection()
+    }
+
     const commitEditing = (box: TextBox) => {
       const text = box.text.trimEnd()
       pushHistory()
@@ -1832,10 +1912,18 @@ export const NoteCanvas = forwardRef<NoteCanvasHandle, NoteCanvasProps>(
     return (
       <div
         ref={stageRef}
-        className={`relative h-full min-h-0 w-full touch-none overflow-hidden ${
+        className={`relative h-full min-h-0 w-full overflow-hidden ${selectPdfText ? 'touch-auto' : 'touch-none'} ${
           pendingImage ? 'cursor-crosshair' : ''
         }`}
       >
+        {selectPdfText && (
+          <div className="absolute bottom-16 left-1/2 z-30 flex -translate-x-1/2 gap-4 rounded-xl bg-slate-900 p-3 text-sm text-white shadow-lg"
+            onMouseDown={(event) => event.preventDefault()}>
+            <button onClick={() => markSelection('highlight')}>Highlight</button>
+            <button onClick={() => markSelection('underline')}>Underline</button>
+            <button onClick={onExitTextSelection}>Cancel</button>
+          </div>
+        )}
         {loading && (
           <div className="absolute inset-0 z-10 flex items-center justify-center text-sm text-slate-500">
             Loading PDF…
@@ -1914,6 +2002,7 @@ export const NoteCanvas = forwardRef<NoteCanvasHandle, NoteCanvasProps>(
                   }}
                   aria-hidden
                 />
+                {selectPdfText && <div ref={textLayerRef} className="pdf-selection" />}
                 {editingText && (
                   <textarea
                     autoFocus
